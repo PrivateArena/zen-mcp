@@ -1,6 +1,6 @@
 ---
 name: gio-design
-description: Design UI for zen-cycle using Gio.
+description: Design UI for zen-cycle using Gio — layout, scroll, and theme/palette patterns.
 license: Complete terms in LICENSE.txt
 framework: "gio"
 trigger: gio design
@@ -165,6 +165,343 @@ func LoadConfig() *Config {
 ```
 
 Avoid embedding config in UIState; pass it as a parameter to draw functions.
+The theme is one such setting (`theme`: a name, see Theme Design below).
+
+## Theme Design
+
+Gio itself ships four colours per `material.Theme` (`material.Palette`: `Bg`, `Fg`,
+`ContrastBg`, `ContrastFg`) and no others: every other surface, state colour and
+veil is the program's own. Treat the whole set as **one data structure per theme**,
+so a new theme is one block of literals plus one registry line, never a code hunt
+through the draw files.
+
+**Three layers, one writer per decision:**
+
+| Layer | Holds | Must never hold |
+|---|---|---|
+| config (`config.json`) | the theme **name** | a colour |
+| `theme.go` | `Palette` (name → colours), the registry, derived colours | an opinion about which name is in play |
+| frame (`syncTheme`) | `material.Theme`'s four slots; hands the `Palette` to widgets | a colour literal |
+
+The load-bearing rule: **no colour literal outside `theme.go`**. The colours that
+stay outside are an icon's own brand colour, and those are named in the test that
+checks the rule. This is what prevents the classic dark-mode bug — secondary text
+"faded" towards white is invisible the moment the page goes dark, and a draw site
+that hardcoded `0x666666` cannot be fixed by a palette switch.
+
+### The palette type
+
+```go
+type Palette struct {
+    Name string // what the user typed, what a settings list shows
+    Dark bool   // the page is dark: the only structural fact layout needs
+
+    // material's four: everything material draws (buttons, editors, caret,
+    // selection, text) comes from these.
+    Bg, Fg, ContrastBg, ContrastFg color.NRGBA
+
+    // the surfaces material has no name for
+    Surface   color.NRGBA // a raised box: a button face, a dialog card
+    Recessed  color.NRGBA // the box behind an absent icon, a tab strip
+    Field     color.NRGBA // an input box's background
+    FieldLine color.NRGBA // an input box's underline, a separator
+
+    // secondary text and state
+    Muted                 color.NRGBA
+    OK, Warn, Error, Accent color.NRGBA
+
+    Scrim color.NRGBA // the veil behind an open dialog
+}
+```
+
+Keep it a **value type with comparable fields** (no slices, no maps): `p == u.pal`
+is then the entire "did the theme change" test, and copying fourteen colours is
+cheaper than the discipline the type buys.
+
+Literals go through one helper so a theme block stays dense — `color.NRGBA{R: 242,
+G: 242, B: 242, A: 255}` per line is three times the text for the same number:
+
+```go
+func rgb(v uint32) color.NRGBA {
+    return color.NRGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 0xff}
+}
+
+var light = Palette{
+    Name:       "light",
+    Bg:         rgb(0xffffff),
+    Fg:         rgb(0x1b2126),
+    ContrastBg: rgb(0x3f7fbf), // stated, not inherited: material's default palette
+    ContrastFg: rgb(0xffffff), // is not part of your contract
+    Surface:    rgb(0xe3e8ed),
+    Recessed:   rgb(0xd7dde3),
+    Field:      rgb(0xffffff),
+    FieldLine:  rgb(0xb6c0c8),
+    Muted:      rgb(0x5f6b73),
+    OK:         rgb(0x2e9e5b),
+    Warn:       rgb(0xc6912f),
+    Error:      rgb(0xd05a5a),
+    Accent:     rgb(0x3f7fbf),
+    Scrim:      color.NRGBA{R: 0, G: 0, B: 0, A: 0x60},
+}
+```
+
+A dark palette is **not** the light one inverted: the light scheme's `0x207030`
+green on a `0x232629` page measures 2.9:1, so the dark accents are the light ones
+with their lightness raised until they read on their own page. `ContrastFg` (ink on
+a filled control) is hand-picked, never computed — a bright cyan like `0x00c8ff` is
+still "dark enough for white text" to a naive luminance rule, and that is a contrast
+failure with a name on it.
+
+### Registry
+
+```go
+const DefaultTheme = "light"
+
+var palettes = map[string]Palette{
+    "light":   light,
+    "dark":    dark,
+    "cobalt2": cobalt2,
+}
+
+// PaletteNames is sorted: it feeds a settings list and the "unknown theme" message.
+func PaletteNames() []string {
+    names := make([]string, 0, len(palettes))
+    for n := range palettes {
+        names = append(names, n)
+    }
+    sort.Strings(names)
+    return names
+}
+
+// ResolveTheme never fails: a typo in a config file must not stop the window from
+// opening. The caller that read the file warns; this one only paints.
+func ResolveTheme(name string) Palette {
+    if p, ok := palettes[name]; ok {
+        return p
+    }
+    return palettes[DefaultTheme]
+}
+```
+
+Key the map with the **config package's constants** (`config.ThemeDark: darkPal`),
+not string literals — renaming a setting then breaks the build here, and a test
+covers the other direction (a name config allows that has no palette).
+
+### Derive instead of adding slots
+
+A palette names colours; everything else is arithmetic on them. Three helpers cover
+most of a real UI:
+
+```go
+// mix blends a towards b by t.
+func mix(a, b color.NRGBA, t float32) color.NRGBA {
+    return color.NRGBA{
+        R: byte(float32(a.R)*(1-t) + float32(b.R)*t),
+        G: byte(float32(a.G)*(1-t) + float32(b.G)*t),
+        B: byte(float32(a.B)*(1-t) + float32(b.B)*t),
+        A: byte(float32(a.A)*(1-t) + float32(b.A)*t),
+    }
+}
+
+// Faded is the house style for secondary text: the foreground, part of the way
+// towards Muted — a named floor, not the page, because on a mid-grey page
+// black faded 55% towards #d4d4d4 is #808080, which is 2.7:1: secondary text
+// written in the page itself.
+func (p Palette) Faded(t float32) color.NRGBA { return mix(p.Fg, p.Muted, t) }
+
+// Dim fades one of the palette's own colours: a greyed-out accent, a disabled fill.
+func (p Palette) Dim(c color.NRGBA, t float32) color.NRGBA { return mix(c, p.Bg, t) }
+
+// Tint is the cheap chip background: a saturated colour, mostly transparent.
+func Tint(c color.NRGBA, alpha byte) color.NRGBA { c.A = alpha; return c }
+```
+
+Derived backgrounds come from the pair the theme already agrees on:
+
+```go
+func (p Palette) Selected() color.NRGBA { return mix(p.Bg, p.ContrastBg, 0.12) }
+func (p Palette) Hover() color.NRGBA    { return mix(p.Bg, p.ContrastBg, 0.06) }
+```
+
+A state chip is `Tint(p.OK, 40)` behind a label drawn in `p.OK` — a saturated fill
+with white ink is for `ContrastBg` and nothing else. Draw it with the same
+`Stack{Expanded paint, Stacked label}` shape as *Toast/Status Overlays* and
+*Background Fill for List Items*.
+
+`Scrim` is where the `Dark` flag earns its place: a black veil at `A: 0x60` dims a
+white page, but on a `0x0a0a0a` page a black veil moves the page 1.05:1 at any
+alpha, which is no veil at all. On the very dark profiles the veil is the palette's
+own text colour at low alpha (`color.NRGBA{R: 0xe6, G: 0xf1, B: 0xff, A: 0x1a}`) and
+the page washes pale — the only direction it can move.
+
+### Sizes and spacing are theme data too
+
+```go
+type Spacing struct{ XXS, XS, SM, MD, LG, XL unit.Dp }
+
+var Space = Spacing{XXS: 2, XS: 4, SM: 8, MD: 12, LG: 16, XL: 24}
+```
+
+One scale, referenced everywhere — the *Compact Layout Heuristics* numbers live in
+`Space`, not in `unit.Dp(8)` sprinkled through the frame. Text size is
+`m.TextSize = unit.Sp(14)` on the theme, and a user's text zoom is **not** a palette
+edit: scale the `unit.Metric` so glyphs and the boxes holding them move together
+
+```go
+func zoomed(m unit.Metric, k float64) unit.Metric {
+    if k == 1 {
+        return m
+    }
+    f := float32(k)
+    return unit.Metric{PxPerDp: m.PxPerDp * f, PxPerSp: m.PxPerSp * f}
+}
+```
+
+### Fonts: material registers none
+
+`material.NewTheme()` installs no font faces, so text is invisible on a system that
+lacks the Go font collection. Register it on the theme you build:
+
+```go
+m := material.NewTheme()
+m.Shaper = text.NewShaper(text.WithCollection(gofont.Collection()))
+```
+
+Bundling `gofont` is also what keeps a single portable binary a single portable
+binary.
+
+### Applying it to material (and switching live)
+
+Build the `material.Theme` once; write its palette whenever the name changes, and
+hand the `Palette` value to the widgets that draw with it.
+
+```go
+type UI struct {
+    th  *material.Theme
+    pal Palette
+    rows rowList // widgets that paint: they hold a Palette, not colours
+}
+
+// syncTheme is the only writer of the theme's colours. Called once per frame, and
+// a no-op until the name actually changes.
+func (u *UI) syncTheme(p Palette) {
+    if p == u.pal {
+        return
+    }
+    u.pal = p
+    u.th.Palette = material.Palette{
+        Bg: p.Bg, Fg: p.Fg, ContrastBg: p.ContrastBg, ContrastFg: p.ContrastFg,
+    }
+    u.propagate(p) // every drawing struct gets the new value
+}
+```
+
+In the frame: `u.syncTheme(ResolveTheme(m.ThemeName()))`, where `ThemeName()` is the
+model's answer to the config value. Drawing helpers take what they need:
+`func row(gtx C, p Palette, …)`, never `ui.Current`.
+
+### Switching: the config file is the switch
+
+```json
+{ "theme": "cobalt2" }
+```
+
+Validate on load against the registry, and **say the fallback out loud** — a typo
+that silently becomes the light window is a bug the user cannot debug:
+
+```go
+if _, ok := palettes[cfg.Theme]; !ok {
+    notes = append(notes, fmt.Sprintf(
+        "unknown theme %q in %s; using %q (known: %s)",
+        cfg.Theme, path, DefaultTheme, strings.Join(PaletteNames(), ", ")))
+    cfg.Theme = DefaultTheme
+}
+```
+
+`"auto"`: keep the keyword as the config default, and let it resolve to
+`DefaultTheme`. Gio exposes no portable dark-mode hint, and reading desktop config
+files or shelling out to a portal costs you the platforms where the answer is not
+there — so the portable design is one good default plus a name the user can set.
+If a platform tier does want to answer, put `SystemScheme() string` (returning `""`
+when it has no cheap answer) in `main` or a `desktop` package and feed it through
+the same `ThemeName()`; **never** into `ui`, which must stay testable and
+file-system-free.
+
+### Contract tests
+
+The palette is data, so the palettes are testable without a window. Keep WCAG 2.1's
+relative luminance and contrast ratio in the test file and assert the pairs that
+actually get painted:
+
+```go
+func TestEveryPaletteReads(t *testing.T) {
+    const textBar, controlBar, surfaceBar = 4.2, 3.0, 1.2
+    for name, p := range palettes {
+        t.Run(name, func(t *testing.T) {
+            if r := contrast(p.Fg, p.Bg); r < textBar {
+                t.Errorf("fg on bg: %.2f", r)
+            }
+            if r := contrast(p.ContrastBg, p.Bg); r < controlBar {
+                t.Errorf("control vs page: %.2f", r)
+            }
+            if r := contrast(p.ContrastFg, p.ContrastBg); r < textBar {
+                t.Errorf("ink on filled control: %.2f", r)
+            }
+            if r := contrast(p.Faded(0.35), p.Bg); r < textBar {
+                t.Errorf("secondary text: %.2f", r)
+            }
+            for _, ink := range []struct {
+                n string
+                c color.NRGBA
+            }{{"muted", p.Muted}, {"ok", p.OK}, {"warn", p.Warn}, {"error", p.Error}} {
+                if r := contrast(ink.c, p.Bg); r < textBar {
+                    t.Errorf("%s on page: %.2f", ink.n, r)
+                }
+            }
+            if r := contrast(p.Surface, p.Bg); r < surfaceBar {
+                t.Errorf("surface is a smudge, not a surface: %.2f", r)
+            }
+            if r := contrast(p.Recessed, p.Bg); r < surfaceBar {
+                t.Errorf("recessed is a smudge: %.2f", r)
+            }
+        })
+    }
+}
+```
+
+Three more assertions pay for themselves:
+
+- **measured sites, not the page**: text on a selected row sits on
+  `mix(p.Bg, p.ContrastBg, 0.12)`, and text on a notice strip sits on the tint —
+  check the real surface, which is where a shipped theme fails;
+- **registry completeness**: every theme name the config package allows has a
+  palette, and every palette slot is read by at least one draw site (a colour
+  nobody paints is a colour that silently drifts);
+- **no stray colour literals**: scan the package for `color.NRGBA{`/`rgb(0x` outside
+  `theme.go` and fail on any hit that is not on the allow-list of brand colours.
+
+Also worth a test: the bars above are the worst shipped ratio minus a hair, so a
+new profile is not allowed to be *better than nothing* — it has to be better than
+what already ships.
+
+### Anti-patterns
+
+- **`var Current *Theme` + `SetTheme(name)`** (zen-valkyrie): a mutable global that
+  draw sites reach past their parameters. A settings dialog races the frame, a test
+  cannot hold two themes, and `ApplyFontScale` edits the registered palette for the
+  lifetime of the process. Pass the `Palette` down; scale text with `unit.Metric`.
+- **A slot per widget** (`TabBG`, `HlCosExcept`): name the *semantic* role
+  (`Recessed`, `Warn`). Two slots holding one colour is two places to edit, and the
+  second one is always missed.
+- **A colour field in the model**: the model decides *which* palette the window
+  wears; only `theme.go` knows what it looks like.
+- **Computing colours at construction**: a widget that caches
+  `var hover = mix(...)` in a field keeps the old theme after a switch. Store the
+  `Palette` value, derive at draw time.
+- **`NewTheme()` per frame** to apply a theme: rebuilds the shaper, and throws away
+  the `if p == u.pal { return }` cheap path.
+- **Reading the desktop from `ui`**: it makes the package untestable and undoes
+  portability; keep the answer a string handed in.
 
 ## WHY GIO OVER FYNE ?
 This image showing absolute 0% CPU 
