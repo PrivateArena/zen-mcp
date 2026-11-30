@@ -131,12 +131,16 @@ export PKG_CONFIG_PATH="$FFMPEG_ROOT/lib/pkgconfig"
 
 Default build: `go build [-tags T] -o $(basename $BIN).new $PKG` then `mv -f *.new $BIN`.
 
-The rename is load-bearing: **a running executable cannot be written in place**
-(`ETXTBSY`, verified: truncating a binary another process is executing fails with
-`Text file busy`), while renaming over it is safe. Therefore:
+The rename is load-bearing. Verified on Linux: **opening a running executable for write
+fails** (`: > target`, `python3 -c "open(t,'w')"` → `Text file busy` / errno 26) while
+*unlink + create*, or a rename over it, always succeeds. `go build -o` and `cc -o` unlink
+first, so they survive; `cp`, `cat >`, a bundler or a `make` rule that rewrites in place do
+not. Either way, writing the final path directly forfeits atomicity: an interrupted build
+leaves half a binary at the path the next start reads from. Therefore:
 
-* ❌ `RUN_BUILD_CMD="go build -o bin/foo ./cmd/foo"` — the moment the watcher rebuilds
-  while the app is up, the build dies with `Text file busy`.
+* ⚠️ `RUN_BUILD_CMD="go build -o bin/foo ./cmd/foo"` — fine for Go (it unlinks first), but
+  it loses the atomic swap, and it breaks the moment the step is an in-place writer (`cp`,
+  bundlers, `make` rules), or the output directory does not exist yet.
 * ✅ Keep the default step (set `BIN`/`PKG`/`BUILD_TAGS`), or make the escape hatch atomic:
   `RUN_BUILD_CMD='go build -o foo.new ./cmd/foo && mv -f foo.new foo'`.
 * ✅ Non-Go/no-compile projects: `RUN_BUILD_CMD=true` (a no-op build) + `RUN_BIN=./start`
@@ -186,7 +190,7 @@ Notes from running this protocol end-to-end:
 |---|---|---|
 | `no Go files in <root>` | `PKG` unset for a `cmd/<name>/` layout | `PKG=./cmd/<name>` |
 | `mv: cannot move 'x.new' to 'bin/x': No such file or directory` | output dir missing (fresh clone) | `RUN_PRECHECK='mkdir -p bin'` |
-| `Text file busy` during rebuild | `RUN_BUILD_CMD` writes the target in place | use the default `.new`+`mv`, or replicate it |
+| `Text file busy` during rebuild | the build step rewrites the running binary in place (`cp`, `cat >`, bundlers) | build to `.new` and `mv -f` onto the target |
 | restart every few seconds, no edits | the app writes a watched file (settings json, `*.yaml` cache, sqlite, logs) | drop that ext from `RUN_WATCH_INCLUDE_EXT` **or** exclude the path; narrowing the ext list is the honest fix when the app hot-reloads it itself |
 | edit `www/x.yaml`, whole fleet restarts | `yaml` is in the default watch set | `RUN_WATCH_INCLUDE_EXT="go mod sum toml"` |
 | `RUN_WATCH_EXCLUDE_FILE=yaml` changes nothing | values are `-name` **globs** | `RUN_WATCH_EXCLUDE_FILE="*.yaml *.yml"` |

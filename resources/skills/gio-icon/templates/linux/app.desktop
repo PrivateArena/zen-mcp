@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+# Installed launcher for a Gio frontend. The file name is the application id, and
+# the panel matches a window to this entry through StartupWMClass, so three things
+# have to be one string: this file's name, StartupWMClass, and the id the program
+# publishes as gioui.org/app.ID. scripts/install-bridge.sh fills these fields from
+# the id it was given; the Go constant is the value that must agree with them.
+#
+# A placeholder tile is the entire failure mode of getting this wrong, so
+# internal/constants/appid_test.go pins it instead (see references/desktop-identity.md).
+Name=@NAME@
+GenericName=@NAME@
+Comment=@COMMENT@
+Keywords=
+Exec=@EXEC@
+Icon=@ID@
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
+StartupWMClass=@ID@
