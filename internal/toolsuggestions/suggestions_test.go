@@ -95,10 +95,10 @@ func TestGetToolSuggestionKnown(t *testing.T) {
 
 func TestGetAllToolNames(t *testing.T) {
 	names := GetAllToolNames()
-	if len(names) != 12 {
-		t.Errorf("expected 12 tools, got %d", len(names))
+	if len(names) != 13 {
+		t.Errorf("expected 13 tools, got %d", len(names))
 	}
-	expected := map[string]bool{"workspace": true, "capture": true, "think": true, "memory": true, "context": true, "run": true, "shell": true, "skills": true, "codegraph": true, "browser": true, "server": true, "colab": true}
+	expected := map[string]bool{"workspace": true, "capture": true, "automation": true, "think": true, "memory": true, "context": true, "run": true, "shell": true, "skills": true, "codegraph": true, "browser": true, "server": true, "colab": true}
 	for _, n := range names {
 		if !expected[n] {
 			t.Errorf("unexpected tool name %q", n)

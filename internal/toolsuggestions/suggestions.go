@@ -39,6 +39,10 @@ var suggestions = map[string]ToolSuggestion{
 		Name: "capture", Description: "Capture screenshot of the desktop, window, or region.",
 		ExampleUsage: `capture({ action: "screenshot", mode: "window" })`,
 	},
+	"automation": {
+		Name: "automation", Description: "Drive desktop automation through the zen-cap HTTP API (exec/run/status/abort, window discovery).",
+		ExampleUsage: `automation({ action: "exec", steps: [{ action: "click", x: 480, y: 320 }] })`,
+	},
 	"think": {
 		Name: "think", Description: "Sequential reasoning, task planning, and project state management.",
 		ExampleUsage: `think({ action: "sequential_thinking", thought: "My reasoning step", thoughtNumber: 1, totalThoughts: 5 })`,
