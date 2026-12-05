@@ -167,6 +167,21 @@ func LoadConfig() *Config {
 Avoid embedding config in UIState; pass it as a parameter to draw functions.
 The theme is one such setting (`theme`: a name, see Theme Design below).
 
+## Selecting a value (combo box)
+
+A setting that takes one of a few names — `theme`, a profile, a log level — reads as a combo
+box, and gioui v0.10 ships none: its material set has buttons, editors, lists, radio
+buttons, sliders and switches, and nothing that chooses one of N. Use
+`github.com/gunir/gio-select` (package `selects`), whose menu **floats** — laid out at the
+box's position, deferred to the end of the frame, so the tree keeps the size of the closed
+box and nothing under the menu moves.
+
+Read the `gio-select` skill before wiring one in. The ownership is the other way round from
+material's widgets: the widget owns its click targets, its popup layer and its change flag,
+and your code owns the entries, the value the box stands for, and `Escape`. Map the palette
+below to its `Style` in one function, so a live theme switch reaches it the way it reaches
+everything else.
+
 ## Theme Design
 
 Gio itself ships four colours per `material.Theme` (`material.Palette`: `Bg`, `Fg`,

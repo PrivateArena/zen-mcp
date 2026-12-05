@@ -140,6 +140,7 @@ func customButton(gt layout.Context, th *material.Theme, text string) layout.Dim
 
 - State (clickable, editor, slider) lives outside the widget and is passed in
 - To invalidate (request next frame): call `op.InvalidateOp{}.Add(gt.Ops)` — the only way to wake the render loop
+- For a combo box, use `github.com/gunir/gio-select` (`selects`): gioui ships none, and a menu drawn in place reflows the page. See the `gio-select` skill.
 
 ### Layout Strategies
 
@@ -194,6 +195,7 @@ Use `w.Invalidate()` from any goroutine to wake the render loop (it is thread-sa
 ### gio
 - **Event loop blocks**: `window.Events()` blocks — must run in a goroutine
 - **No retained tree**: Every frame rebuilds the entire widget tree from scratch. If a widget's state isn't stored externally, it resets each frame.
+- **No overlay, so a growing widget moves the page**: a dropdown or tooltip drawn where it sits in the tree grows the tree. Deferred ops (`op.Defer`) give a real popup layer; `github.com/gunir/gio-select` is built on it.
 - **Invalidate discipline**: Only call `w.Invalidate()` when the visual state actually changes. Calling it every frame defeats the zero-idle architecture.
 - **Gio is not thread-safe**: Widget updates/state reads must happen in the event loop goroutine. External data flows through channels.
 - **Font registration**: No bundled fonts by default. Use `font.Register` with embedded TTF data or use `material.NewTheme()` which bundles the Go fonts.

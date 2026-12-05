@@ -63,10 +63,21 @@ Candidate marks are coordinates, and most of them get thrown away: a round of fi
 candidates is a few thousand tokens of numbers plus five images. Generate them where
 they will not be kept.
 
-- **Vector route** — the app needs a mark. Delegate Brief 1 from
-  [`references/subagent-briefs.md`](references/subagent-briefs.md): it writes
-  `cand-*.svg`, renders and judges its own sheet, and reports back the sheet path
-  plus the winner's geometry (or its path, if the mark is not naturally parametric).
+- **Trace route** — the mark only has to *look* right (no parameterisation).
+  Hand the tracer something to look at — an emoji, an existing logo, a sketch,
+  a stock icon — and it draws the paths: `$M/modchip svg run text:🦀 -o cand-1.svg`
+  for `$M` = the llama-modchip checkout. One JSON line + one PNG per candidate,
+  zero path data in any transcript. Commands, error codes and the
+  look-don't-read verification loop are in the `svg-gen` skill
+  (`zskill -a get -i svg-gen`).
+- **Vector route** — the mark must be *parametric* (one generator drives every
+  format/size, which is what a traced file cannot give you). Delegate Brief 1
+  from [`references/subagent-briefs.md`](references/subagent-briefs.md): it
+  writes `cand-*.svg`, renders and judges its own sheet, and reports back the
+  sheet path plus the winner's geometry (or its path, if the mark is not
+  naturally parametric).
+  Trace a candidate from the raster route and *re-draw* the winner by hand if
+  you need both: tracing decides the shape cheaply, the generator owns it.
 - **Crop route** — the app has artwork worth keeping. Brief 2: it chooses the region
   with `$S/crop-mark.py`, checks it at 16 px, and returns the master PNG.
 - Either way the caller looks at **one** sheet, the one the subagent named. If it
