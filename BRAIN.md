@@ -25,6 +25,7 @@ Shell `ls PROJECT_OVERVIEW.md`
 
 MCP CLI tools, available globally in PATH.
 - `zcodegraph`: Analyze and visualize code structure and dependencies.
+- `zcapture -l <binary-or-cmd> -di xvfb -k true -o /tmp/zc/shot.png`: the vision debug loop in one line — start the app, wait for its window to actually paint, screenshot that window on a headless screen (nothing appears on the user's :0 desktop), stop the app and the screen again; answers `{path,pid,display,windowClass,windowTitle,matchedBy}`. Drop `-k true` to leave the app up for the next shot, then `zcapture -a kill -p <pid>`; `zcapture -a windows` lists what is on a display when a name does not match.
 - `zchat`: Delegate to web agent for researching or second opinion. **ALWAYS use absolute paths** for `upload_files`.
 - `zfetch -u <url>`: Fetch readable content of a URL. Delegate to subagent as response can be heavy for context.
 - `zskill -a get -i <id>`: Use this instead of harness `skills`. For big skills, use `zskill -a outine -i <id>` first, then `zskill -a get -i <id> -f <filter_sections>`
