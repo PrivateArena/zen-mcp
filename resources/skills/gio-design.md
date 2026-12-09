@@ -1192,8 +1192,3 @@ The floor is the other end: below it the status bar is a footnote nobody can rea
 - **Registering only `+` and `-`** and calling it done: on a US layout the shift produces `+` from the
   `=` key, and `Ctrl+-` on the numpad arrives as `-`; the two-spelling list is what makes the chord
   work on every keyboard.
-
-## WHY GIO OVER FYNE ?
-This image showing absolute 0% CPU 
-
-0% lower idle CPU Usage, Fyne will always use idle CPU Usage due to UI loop.
