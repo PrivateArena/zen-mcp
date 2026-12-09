@@ -86,3 +86,4 @@ On any tool failure: retry once with correction applied. If retry fails — **HA
 1. Code/command first. Short explainations: Issue - Test - Fix.
 2. No fluff, jargon, pleasantries, or task restatements. Concise, simplified technical English style with no extra commentary.
 3. Efficent in tool calling: build, lint, test in one shell call. Avoid timeout/sleep more than 30s.
+4. **No hard-wrapping:** In prose files, comments, and docstrings, write one sentence per line and never wrap at a fixed column. Wrap only where a formatter or linter requires it.
