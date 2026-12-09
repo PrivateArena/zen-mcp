@@ -1,6 +1,6 @@
 ---
 name: gio-design
-description: Design UI for zen-cycle using Gio — layout, scroll, and theme/palette patterns.
+description: Design UI for a Gio app — layout, scroll, theme/palette, the portable config.json beside the binary, and the Ctrl+= / Ctrl+- UI zoom.
 license: Complete terms in LICENSE.txt
 framework: "gio"
 trigger: gio design
@@ -166,6 +166,9 @@ func LoadConfig() *Config {
 
 Avoid embedding config in UIState; pass it as a parameter to draw functions.
 The theme is one such setting (`theme`: a name, see Theme Design below).
+
+Where the file lives, what a broken one does, and where a `Ctrl+=` is written back:
+see *Portable `config.json`* below. That section is a must-have, not a refinement.
 
 ## Selecting a value (combo box)
 
@@ -518,7 +521,679 @@ what already ships.
 - **Reading the desktop from `ui`**: it makes the package untestable and undoes
   portability; keep the answer a string handed in.
 
+## Portable `config.json` (next to the binary)
+
+Read the `portable-design` skill for the recipe — binary directory, then working directory, then
+the user's config directory; a `portable.dat` marker pins the app to its own folder; say which
+file won. This section is what a **windowed** app adds on top of it, for two reasons: a Gio app
+has a second writer of the file (the user, through a keypress and a slider), and a settings file
+the app cannot read must still leave the user with a window.
+
+Everything below ships somewhere in `zen-def/internal/config`, `zen-ufw/internal/config` and
+`zen-cap/cmd/autopad/project`; where the three disagree, the disagreement is named.
+
+**Must-have checklist** — grade a new app against this list:
+
+1. One candidate list; the first **existing** file wins.
+2. The winner is the write target for the life of the process — never re-search at save time.
+3. The two directories a test cannot move (the executable's, the working one) are **injected**.
+4. `portable.dat` beside the binary removes the user-config candidate, read and write both.
+5. Six verdicts are notes, never a crash: missing, empty, corrupt, unreadable, out-of-range, unknown key.
+6. A file the app cannot parse is never overwritten.
+7. `Save` is atomic: unique temp in the same directory, fsync, chmod, rename.
+8. The winning absolute path plus the rule that chose it is printed once at startup **and** named in the UI.
+9. The file is read ONCE per process, in `main`, and handed to the model as a value.
+10. An inspection path (`--version`, `--help`, `--probe`, `--selftest`) returns before the load, so reading does not create.
+
+### The binary directory, without mistaking an install for `go run`
+
+```go
+// BinaryDir is where a portable settings file belongs. os.Args[0] would be wrong
+// when the shell resolved a PATH entry; a `go run` binary lives in a temp folder
+// whose settings vanish with it, so a build inside the temp folder reports the
+// working directory instead.
+func BinaryDir() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real // a launcher link must not move the settings to the link's target
+	}
+	dir := filepath.Dir(exe)
+	if tempChild(dir, os.TempDir()) {
+		if wd, err := os.Getwd(); err == nil {
+			return wd, nil
+		}
+	}
+	return dir, nil
+}
+
+// tempChild is containment, tested twice: dir == tmp, or dir under tmp with a
+// separator. A substring test on "go-build" fires for an install at
+// /opt/go-build/app, and a bare prefix test on os.TempDir() moves the settings of
+// an install at /tmp2/app to the working directory — both steal the settings of
+// a program that never asked to be portable.
+func tempChild(dir, tmp string) bool {
+	if dir == "" || tmp == "" {
+		return false
+	}
+	tmp = filepath.Clean(tmp)
+	return dir == tmp || strings.HasPrefix(dir, tmp+string(filepath.Separator))
+}
+```
+
+`zen-def` still uses `strings.Contains(exe, "go-build")`; `zen-ufw` and `autopad` both moved to the
+containment test and each wrote the reason in the comment above it. Resolve symlinks: a
+`run.sh -> ../elsewhere/real.sh` launcher otherwise reads the settings of the directory it was
+copied out of.
+
+### The candidate list
+
+```go
+type Options struct {
+	BinaryDir string // "" finds it
+	WorkDir   string // "" asks os.Getwd
+	UserDir   string // "" asks os.UserConfigDir + the app name
+	Logf      func(string, ...any)
+}
+
+// fill resolves each directory ON ITS OWN: a session with no $HOME (launched by a
+// file manager, or a test that cleared the environment) still has an executable
+// directory worth looking in, and losing the portable location over an
+// unresolvable $HOME is the worse failure.
+func (o Options) fill() Options { /* three independent ifs */ }
+
+func (o Options) candidates() []Location {
+	dirs := []dirLayer{{o.BinaryDir, "binary directory"}, {o.WorkDir, "working directory"}}
+	if !portable(o.BinaryDir) { // a file named portable.dat, and not a directory
+		dirs = append(dirs, dirLayer{o.UserDir, "user config directory"})
+	}
+	var out []Location
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		if d.dir == "" {
+			continue
+		}
+		p, err := filepath.Abs(filepath.Join(d.dir, "config.json"))
+		if err != nil {
+			p = filepath.Join(d.dir, "config.json")
+		}
+		p = filepath.Clean(p)
+		if seen[p] {
+			continue // the `go run` case: the fallback makes BinaryDir == WorkDir
+		}
+		seen[p] = true
+		out = append(out, Location{Path: p, Layer: d.layer})
+	}
+	return out
+}
+```
+
+Use `os.UserConfigDir()` for the third layer, not a hand-built `$HOME/.config`: it is
+`$XDG_CONFIG_HOME/app` on Linux, `%AppData%/app` on Windows, `~/Library/Application Support/app` on
+macOS, and it is the layer most likely to be unresolvable (no `$HOME`, a file manager that passed
+none) — which is why the layers resolve independently. Absolutise and `Clean` every candidate: the
+path is printed to the user and it is the dedupe key.
+
+### The winner is the writer
+
+One type carries the path, the rule, and whether a file was there:
+
+```go
+type Location struct {
+	Path  string
+	Layer string // "binary directory" — the phrase a user reads
+	Found bool   // false: this is where a change WOULD go
+}
+
+func (l Location) String() string {
+	if l.Found {
+		return fmt.Sprintf("%s (%s)", l.Path, l.Layer)
+	}
+	return fmt.Sprintf("%s (%s, not present)", l.Path, l.Layer)
+}
+```
+
+A layer name is a string for exactly that reason: it ends up in a line the user reads. A zoom
+keypress then writes the file the user edited, from any working directory, which is the whole
+promise of "keep it beside the binary". Re-searching at save time breaks it: the process was
+started from `$HOME`, the user `cd`-ed, and the change lands in a third file.
+
+### A file you cannot read is a file you must not write
+
+```go
+var ErrUnreadable = errors.New("config file cannot be read as JSON: fix or delete it")
+
+func (c *Config) Save() error {
+	if c.unreadable != nil {
+		return fmt.Errorf("%w (%s)", ErrUnreadable, c.path)
+	}
+	// ... atomic write
+}
+```
+
+A parse failure sets `unreadable` and the app runs on defaults, visibly. Two rules follow from
+that, and they are the difference between "the app survived" and "the user's settings survived":
+
+- **corrupt stops the search.** `zen-ufw` and `autopad` both return on the first broken candidate
+  rather than falling through to the next directory: silently preferring `$HOME`'s file because the
+  portable one had a missing comma is how settings get replaced.
+- **a refusal is per candidate, and the policy differs by verdict.** `autopad` has five states
+  (`absent`, `blank`, `ours`, `theirs`, `broken`): a *foreign* file is skipped with a note and the
+  search continues, a *broken* one stops the search. Only `ours`/`blank` may be written.
+
+Skip a path whose `Stat` says it is a **directory**, and bound the read before the buffer grows:
+
+```go
+func readBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s is over the %d-byte bound; not read", filepath.Base(path), limit)
+	}
+	return data, nil
+}
+```
+
+One megabyte is generous for a dozen keys. An over-cap file is *not* `os.ErrNotExist`: it becomes an
+unreadable one, so it is neither used nor overwritten.
+
+### Every bad file is a note
+
+| Input | Value | Note | Writes later? |
+|---|---|---|---|
+| absent everywhere | defaults | "no settings file yet; a change would be written to `<path>`" | yes, to the chosen target |
+| empty or whitespace | defaults | "`<path>` is empty; using the defaults" | yes, into that file |
+| `{}` | defaults | quiet (it parses) | yes |
+| malformed JSON | defaults | "not valid JSON (`<err>`), using the defaults" | **no** — refused by name |
+| unreadable (mode, EISDIR, over cap) | defaults | "could not read `<path>` (`<err>`), and it will NOT be overwritten" | **no** |
+| out of range | clamped | "`zoom` 40.000 is outside 0.70…2.40; using 2.40" | yes, the clamped value |
+| unknown key | ignored | "a key this program does not know; it is dropped on the next change" | dropped, loudly |
+
+Two details are load-bearing:
+
+- **`0` means absent** for a numeric key (`clampNote`, `clampFloat`, `ClampZoom` all do it), which is
+  why `config.json.example` must carry the shipped default and not `0` — and why a key whose real
+  zero matters (`"wrap": false`) is a `*bool`, not a `bool`.
+- **clamp and say**: silently moving a number the user typed is the same failure class as silently
+  renaming their theme. `NaN` is not comparable, so a NaN-safe guard is `!(z > 0)`, not `z <= 0`.
+
+### Save, in one shape
+
+```go
+data, err := json.MarshalIndent(c, "", "  ")
+if err != nil {
+	return err
+}
+data = append(data, '\n') // the file is hand-edited; keep it diffable
+
+if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+	return err
+}
+// A UNIQUE temp name, in the same directory (so the rename cannot cross a
+// filesystem), because two instances sharing a portable folder must not rename
+// each other's half-written file.
+tmp, err := os.CreateTemp(filepath.Dir(c.path), "config.json.tmp*")
+if err != nil {
+	return err
+}
+name := tmp.Name()
+defer func() { _ = os.Remove(name) }() // a no-op once the rename has happened
+if _, err := tmp.Write(data); err != nil {
+	_ = tmp.Close()
+	return err
+}
+if err := tmp.Sync(); err != nil { // a crash mid-save must not leave half a file
+	_ = tmp.Close()
+	return err
+}
+if err := tmp.Close(); err != nil {
+	return err
+}
+if err := os.Chmod(name, modeOf(c.path)); err != nil {
+	return err
+}
+return os.Rename(name, c.path)
+```
+
+`modeOf` is the one place the three apps differ: `zen-def` keeps an existing file's mode (a user who
+narrowed `config.json` to `0600` must not have it widened back by a keypress), while
+`zen-ufw`/`autopad` always `0600` — which quietly *narrows* a `0644` file on the first save.
+Preserve-what-is-there, `0600` for a new file, is the answer that never changes the user's intent.
+Decide the mode **before** the write (`os.WriteFile`/`CreateTemp` apply the mode only when they
+create), and `Chmod` the temp explicitly: a leftover temp from an interrupted write keeps its own
+mode. A surviving `config.json.tmp*` is a bug worth a test.
+
+### Where a brand-new file goes
+
+An **existing** file outranks an absent one, so a machine that already has
+`~/.config/app/config.json` keeps using it even after you drop a `portable.dat`. For **creation**,
+walk the candidates in priority order and take the first whose directory can be written:
+
+```go
+// writableDir reports whether a settings file could be created in dir. A real
+// probe would mean writing in the user's folders on every start; a read-only
+// mount or an ACL can lie about the answer anyway. An absent directory counts as
+// writable when its parent is, because Save creates it with MkdirAll.
+func writableDir(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil {
+		if dir == "." || dir == "" || !strings.Contains(dir, string(filepath.Separator)) {
+			return false
+		}
+		return writableDir(filepath.Dir(dir))
+	}
+	return fi.IsDir() && (runtime.GOOS == "windows" || fi.Mode().Perm()&0o200 != 0)
+}
+```
+
+`zen-def`/`autopad` therefore land in `bin/` on a normal build (the binary directory *is* writable),
+while `zen-ufw` routes a new file to the user directory unless `portable.dat` is present, on the
+grounds that beside a system-installed binary needs root. Both are defensible; three things are not:
+
+- creating the file at **startup** — create it on the first change, or never;
+- naming a directory that cannot hold it, so the save error says "no such file": name the path you
+  tried (`autopad` keeps the binary path when `portable.dat` pins the folder, even when it is
+  unwritable, precisely so the error is honest instead of writing where the marker says not to);
+- letting the *working directory* win silently when the app is launched from a folder whose
+  `config.json` belongs to something else — see the fingerprint below.
+
+### The struct is the writer: a patch, not a merge
+
+`Save` marshals the struct, so the file is regenerated from what the program models. Two
+consequences, both handled in the config package:
+
+1. **a key is a patch of a shipped default.** The default lives as a Go constant plus the accessor
+   that answers it when the pointer is nil; the file says nothing about a key the user never
+   mentioned. Store **what the file said**, never a derived result, or one keypress expands the
+   user's three hand-written lines into the twelve the program merged.
+2. **a key the struct does not model is erased on the next write.** Either keep the unknown keys
+   (`map[string]json.RawMessage` alongside the struct) or name them and say they are coming off:
+   `var settingKeys = map[string]bool{...}`, asserted equal to the struct's json tags by a test, so a
+   new field that forgets its registration fails a test instead of silently warning about itself.
+
+When the app lives inside a repository that has its own `config.json` (any monorepo tool), a foreign
+file can sit in the working-directory candidate. `autopad` derives an **ownership fingerprint** and
+refuses to read or write a file that names none of its keys:
+
+```go
+// autopadKeys are the top-level keys Config writes — the fingerprints that mark a
+// config.json as THIS program's. Derived from the struct's own json tags so a new
+// field cannot be forgotten by the ownership test, and dropping the one key the
+// host repo shares, so a file whose only common key is that one is not evidence.
+var autopadKeys = configKeyFingerprint()
+
+func configKeyFingerprint() []string {
+	var out []string
+	t := reflect.TypeOf(Config{})
+	for i := 0; i < t.NumField(); i++ {
+		tag := strings.Split(t.Field(i).Tag.Get("json"), ",")[0]
+		if tag == "" || tag == "-" || tag == "shared_with_the_host" {
+			continue
+		}
+		out = append(out, tag)
+	}
+	return out
+}
+
+// jsonKeySet decodes into map[string]json.RawMessage: the key NAMES are the
+// evidence, and the values are never decoded.
+```
+
+### Read once, say it out loud
+
+```go
+// The settings are read ONCE, here, and handed to the Model: the window geometry
+// and every behaviour default are then the same values, and a second load in the
+// same process could disagree with the first.
+cfg, notes, where := config.Load(opts)
+// A search across three locations that prints nothing is a mystery the user has
+// to debug, so the winner and every repair are said out loud.
+for _, n := range notes {
+	fmt.Fprintln(os.Stderr, "app:", n)
+}
+model := ui.NewModel(cfg, where)
+```
+
+Two startup lines earn their place: which file is in charge ("settings loaded from `<abs path>`
+(binary directory)" / "no settings file yet; a change would be written to `<path>`"), and the theme
+verdict. Print them to **stderr**, and put the settings path where the *window* can show it — a user
+who presses `Ctrl+=` and wonders which file just changed is in the window, not the terminal. An
+inspection path must return before the load:
+
+```go
+if *probeFlag {
+	return probe() // an inspection of the firewall must not create a settings file
+}
+```
+
+or pass an empty path, which is how `autopad --selftest` disables persistence entirely.
+
+### Tests worth their keep
+
+Each of these is a real test in one of the three apps, with the invariant it pins:
+
+- **the whole ladder**, one table: which candidate wins for each combination of present/absent, and
+  that `Path()` is the winner's;
+- **the lock**: with `portable.dat`, no user-directory candidate exists at all — and after a save,
+  assert the user file was **not** created (`os.Stat` → `IsNotExist`);
+- **dedupe**: `BinaryDir == WorkDir` yields one candidate (the `go run` case);
+- **`LoadFrom`/`Options`**: the whole point of the seam — "a test cannot move its own binary";
+- **round-trip**: `Save` then `Load` gives an equal struct, the file ends with a newline, no
+  `config.json.tmp*` survives, and the mode is what was promised;
+- **the corrupt file is byte-identical afterwards**, and the error `errors.Is(err, ErrUnreadable)`;
+- **an unwritable directory** moves the target, and `Found` stays false;
+- **key sets == struct tags**, and **`config.json.example`** decodes with `DisallowUnknownFields`,
+  needs no repair, and carries the shipped defaults in the keys that have no `omitempty`;
+- **notes are deterministic** (a map iteration would otherwise make a golden note flaky).
+
+### Anti-patterns
+
+- **`os.Args[0]`** for the binary directory.
+- **Reading the config inside `ui`** — same rule as *Reading the desktop from `ui`*: it makes the
+  package untestable and file-dependent. `ui` takes a `Settings` value; `main` produces it.
+- **A `--config` flag that bypasses the safety checks** silently: accept it, but say which keys came
+  from defaults, and keep the refuse-to-overwrite rule armed — `--config` pointing at the host
+  repo's config must still fail loudly.
+- **Saving on exit only**: a window killed by a compositor, a crash, or a `Close()` that never returns
+  loses every change. Persist per accepted change.
+- **`os.WriteFile(path, ...)`**: not atomic; a crash mid-write leaves a file the next run refuses.
+- **A `sync.Once` cache of the path** shared by load and save: the load answer *is* the save answer,
+  so store it in the `Config`/`Location`, not in a second resolver.
+
+## Ctrl `+` / `-`: zoom the metric, not the font
+
+The app must be readable the moment it opens, and it must be fixable without opening a file or a
+menu. The whole feature is two lines of arithmetic, a filter list, and the discipline to keep the
+number in the config struct:
+
+```go
+// zoomed scales a frame's dp and sp conversions. Every size in a Gio program is a
+// unit.Dp or unit.Sp converted through gtx.Metric, so multiplying the metric grows
+// the glyphs AND the boxes holding them — a browser zoom, not a font-size bump.
+// Both ratios move by the SAME factor, which keeps the user's own ratio between
+// font scaling and pixel density: on X11 Gio reports one number for both, on
+// Wayland and Android PxPerSp carries a separate font scale, and a zoom that moved
+// only PxPerDp would flatten that choice to 1:1.
+func zoomed(m unit.Metric, k float64) unit.Metric {
+	if k == 1 || k <= 0 { // 1 is a no-op; <= 0 is an unset value (a bare layout.Context)
+		return m
+	}
+	f := float32(k)
+	return unit.Metric{PxPerDp: m.PxPerDp * f, PxPerSp: m.PxPerSp * f}
+}
+```
+
+Applied at **one** site, replacing the metric for the frame, and never as
+`th.TextSize = unit.Sp(14 * zoom)` — a text-only zoom leaves every fixed-dp inset, column width and
+row height behind, so labels truncate instead of growing. `material`'s `TextSize` and `FingerSize`
+keep scaling for free, because they are dp/sp values read through the scaled metric.
+
+**Must-have checklist:**
+
+1. `=` / `+` grow, `-` / `_` shrink, `0` resets; **both spellings** of each pair are registered.
+2. `Required: key.ModShortcut` — never `key.ModCtrl` — plus `Optional: key.ModShift`.
+3. No `Focus` tag on the filter, and exactly **one** poll site, on the always-executed frame path.
+4. The value lives in the config struct; the UI calls `StepZoom(dir) bool` / `ResetZoom() bool`.
+5. Step `0.1`, rounded to whole percent **before** clamping; the band aliases the load-time band.
+6. A refused step writes nothing; an accepted step writes at once and says so in the status line.
+7. A clickable `%` readout is drawn always, not only after the first zoom.
+8. The ceiling is **measured** against the smallest window, not chosen.
+9. Anything cached in pixels is told the zoom changed.
+
+### The chords
+
+```go
+// A printable key arrives under the name of the CHARACTER IT PRODUCES
+// (app/internal/xkb), so Ctrl+Shift+"=" arrives as "+" and the unshifted Ctrl+"="
+// as "="; on many layouts only one of the two is reachable. The numpad sends the
+// same names. A filter spelled with the wrong name matches NOTHING, and a dead
+// shortcut never looks wrong — hence the test that walks this list through the
+// router, the route and the mapping.
+var zoomKeys = []key.Filter{
+	{Name: "=", Required: key.ModShortcut, Optional: key.ModShift},
+	{Name: "+", Required: key.ModShortcut, Optional: key.ModShift},
+	{Name: "-", Required: key.ModShortcut, Optional: key.ModShift},
+	{Name: "_", Required: key.ModShortcut, Optional: key.ModShift},
+	{Name: "0", Required: key.ModShortcut, Optional: key.ModShift},
+}
+
+// zoomFor is the whole mapping: which name means which step.
+func zoomFor(n key.Name) (dir int, reset bool) {
+	switch string(n) {
+	case "=", "+":
+		return +1, false
+	case "-", "_":
+		return -1, false
+	case "0":
+		return 0, true
+	}
+	return 0, false
+}
+```
+
+`key.ModShortcut` is `ModCtrl` everywhere and `ModCommand` on darwin (`io/key/mod_darwin.go:7`). An
+explicit `key.ModCtrl` (as in `autopad`) is a bug on macOS: `Cmd+=` is the zoom chord there and the
+filter never matches it. Do not reach for `key.NameAdd` / `key.NameSubtract` / `key.NameEqual` — for
+these keys the keyboard reports characters, not those constants.
+
+### Polling it, and what a poll steals
+
+```go
+func handleShortcuts(gtx layout.Context, m *Model) {
+	for _, f := range zoomKeys {
+		ev, ok := gtx.Event(f) // registers the filter AND drains, every frame
+		if !ok {
+			continue
+		}
+		k, isKey := ev.(key.Event)
+		if !isKey || k.State != key.Press { // only the going-down half
+			continue
+		}
+		if dir, reset := zoomFor(k.Name); reset {
+			m.ResetZoom()
+		} else if dir != 0 {
+			m.StepZoom(dir)
+		}
+	}
+}
+```
+
+Three facts from `gioui.org@v0.10.1`, because the comments in the wild disagree about them:
+
+- **a filter with no `Focus` matches whatever is focused** (`io/input/key.go`, `keyFilterMatch`),
+  which is what makes the chord work with the caret in a search field. `widget.Editor` registers
+  `Enter Return Z C V X A Delete Home End PageUp PageDown arrows` — never `= + - _ 0` — and an
+  unmodified `=` typed into a field arrives as a `key.EditEvent`, not a `key.Event`, so nothing is
+  stolen in either direction.
+- **a `key.Event` is delivered once, to the first poller whose filter matches, and is then deleted
+  from the queue** (`io/input/router.go:295-310`; the key path ignores the tag). Poll the chord in
+  one place, and never behind a conditional that is false in the frame the key arrives — a poll
+  inside "tab 2's" layout is a shortcut that only works on tab 2.
+- **the same rule is a trap for the page keys**: a window-level poll of `Delete`/arrows is
+  `Delete`/arrows the focused editor never sees. `zen-ufw` therefore gates its page keys on "no
+  dialog open" and leaves the *zoom* ungated — a form too small to read is the reason to reach for
+  it.
+
+### Order inside the frame decides the latency
+
+```go
+case app.FrameEvent:
+	handleShortcuts(gtx, m)                 // the chord lands here…
+	gtx.Metric = zoomed(e.Metric, m.Zoom()) // …and is paid for HERE
+	u.Layout(gtx)
+	e.Frame(gtx.Ops)
+```
+
+Drain **before** taking the metric copy and the frame the key arrives in is the frame that shows the
+new size, with no invalidation at all. Scale the metric first (as `zen-ufw` does, at the top of
+`frame`) and the change is one frame late — then `u.w.Invalidate()` is what pays the difference.
+Two more cases that need their own repaint:
+
+- a **click** on a zoom control fires inside the button's own `Layout`, after the frame took its copy
+  of the metric: `gtx.Execute(op.InvalidateCmd{})`.
+- a change made **off the render goroutine** (a settings dialog, a controller event) uses
+  `w.Invalidate()`, which is safe from any goroutine; `op.InvalidateCmd` is not.
+
+Multiplying the `FrameEvent`'s metric before `app.NewContext` — rather than assigning `gtx.Metric`
+afterwards — means anything holding the `FrameEvent` sees the zoomed value too.
+
+### The number lives in the config
+
+```go
+func (c *Config) StepZoom(dir int) bool {
+	if dir == 0 {
+		return false
+	}
+	before := c.Zoom
+	c.Zoom = clamp(roundPercent(c.Zoom+float64(dir)*ZoomStep), ZoomMin, ZoomMax)
+	return c.Zoom != before
+}
+
+func roundPercent(v float64) float64 { return math.Round(v*100) / 100 }
+
+// AtZoomEdge lets the caller answer a press that did nothing.
+func (c *Config) AtZoomEdge(dir int) bool { /* >= max for dir > 0, <= min for dir < 0 */ }
+```
+
+- **Round before you clamp**, to whole percent. Ten steps from 1.0 must be exactly 2.0 — the drift
+  `1.9999999999999996` goes straight into the JSON and comes back as a zoom the user did not ask for.
+- **The band the key stops at is the band the file clamps to.** Alias the constants
+  (`FontZoomMin = fontZoomMin`) so a hand-written `"zoom": 9` and a held-down `Ctrl+=` cannot
+  disagree, and test it.
+- **A refused press writes nothing.** A held key at the ceiling otherwise rewrites the file every
+  repeat — and since `Save` regenerates the struct, it erases every unknown key every repeat.
+- **Persist an accepted press at once**: no debounce, no exit-only save. A window that dies tomorrow
+  still opens at the size it was left at.
+
+### Say what happened, in the window
+
+```go
+func (m *Model) announceZoom() {
+	m.status = StatusLine{Kind: StatusInfo, Text: "Text size " + m.cfg.Percent() +
+		" (Ctrl+= larger, Ctrl+- smaller, Ctrl+0 the desktop size)" + m.saveSettings()}
+}
+
+func (m *Model) saveSettings() string {
+	if err := config.Save(m.where, m.cfg); err != nil {
+		return " — not saved: " + err.Error() // never report a saved setting that is not saved
+	}
+	return ""
+}
+```
+
+Four answers, and a shortcut that gives none of them reads as broken:
+
+- **at a step**: the new percent, plus the three chords — this is the discovery mechanism, so write
+  the key names out; the user is not reading the source;
+- **at the edge**: "text size 200% is as large as app goes (the limit is 200%) — Ctrl+0 back to the
+  desktop size", gated on `AtZoomEdge` so an unrelated refusal is not misreported as the end of the
+  band;
+- **at the reset when already reset**: "the text is already the size the desktop asked for";
+- **a failed write**: the error, kept. `announceZoom` returns early when the save failed, so an Error
+  status is never overwritten by a success line — the portable folder may be read-only.
+
+Draw a `%` readout in the toolbar **always**, at the live size, and make clicking it do what `Ctrl+0`
+does: a control that only appears after the user found the shortcut teaches nothing.
+
+### The band: measure the ceiling
+
+`zen-def` ships 0.7–2.4, `autopad` 0.7–2.0, `zen-ufw` 0.6–1.6 — same step, different ends, and the
+credible one says why: *the ceiling is the largest factor at which the header, the tab strip and the
+status bar still fit the smallest window the app asks for, with two rows of content left over*. A
+`Flex` whose `Rigid` children overflow gives the `Flexed` list **zero** height and pushes the status
+bar out of the window: the app becomes unusable *because of* the accessibility feature.
+
+```go
+func TestZoomMaxFitsTheSmallestWindow(t *testing.T) {
+	// lay out the chrome at ZoomMax in the app's MinSize, assert the list kept height
+}
+```
+
+The floor is the other end: below it the status bar is a footnote nobody can read.
+
+### What the zoom must NOT touch
+
+- **Window geometry.** `w.Option(app.Size(unit.Dp(1040), unit.Dp(700)), app.MinSize(...))` is set
+  once, outside the frame, through the platform's own unzoomed metric — so `Ctrl+=` grows the content
+  inside a fixed window, which is what the user expects and what makes the ceiling measurable. A
+  `window_size` key in the config is a startup hint; say so.
+- **A second scale factor.** If the app also has a density/compact knob, its own `scale` field stays
+  `1.0` and is *folded into the metric*, never multiplied separately — two multiplications on the same
+  pixels is a zoom of 1.2 that paints 1.44. A test that fails any density preset which moves a text
+  size or a scale keeps the two keys from fighting: density owns the rhythm, zoom owns the size.
+- **Raw pixels of the window** (`gtx.Constraints.Max.X` for split-pane widths): the zoom changes what
+  *fits* in a pane, not the pane's pixel width.
+
+### What the zoom BREAKS, and must be told
+
+- **A `layout.List`'s scroll position.** `Position.First` is an index (zoom-stable) but
+  `Position.Offset` is **pixels** (`layout/list.go:74`), so a scrolled list keeps the old zoom's
+  offset and jumps on a step. Scale it (`Offset = int(float64(Offset) * old/new)`) or reset it and
+  let the index hold the place.
+- **Any cache of measured sizes.** Key it on the metric, and on whatever the metric does not carry:
+
+  ```go
+  func stripSignature(roles []RoleEntry, met unit.Metric, d density) string {
+  	return strconv.FormatFloat(float64(met.PxPerDp), 'g', -1, 32) + "/" +
+  		strconv.FormatFloat(float64(met.PxPerSp), 'g', -1, 32) + "/" + d.name
+  }
+  ```
+
+  A signature on the data alone keeps stale widths after a zoom; one on the metric alone keeps
+  comfortable widths for a compact panel. Both failures are invisible — a row of chips that no longer
+  fits.
+- **Rasterised icons and glyphs sized in px.** Ask for the pixel size *through* the zoomed metric
+  (`gtx.Dp(unit.Dp(iconRowDp))`) so the raster follows the zoom, and convert px back to dp by
+  dividing by the **zoomed** `PxPerDp` — `unit.Sp(float32(px)*0.5/gtx.Metric.PxPerDp)` keeps a
+  badge's letter proportional at every zoom.
+- **Headless UI checks that click fixed coordinates.** A user zoom of 1.2 moves every click and lands
+  it somewhere else *quietly*, which is worse than failing. Pin the zoom for those runs: write
+  `{"theme":"light","zoom":1}` beside a **copy** of the binary, because the binary's own directory is
+  the first candidate and a stray `config.json` left there by another run would outrank the pin.
+
+### Tests worth their keep
+
+- `zoomed` grows **both** units and preserves their ratio, from a base where they *differ*
+  (`unit.Metric{PxPerDp: 1.6, PxPerSp: 2.0}` → `2.4, 3.0`), and is the identity at `k == 1` and
+  `k <= 0`;
+- **measured, not asserted**: the same label laid out at zoom 1 and zoom 2 is 1.9–2.1× as tall (and
+  wider) — that is the test which proves the boxes grew with the glyphs;
+- **the list, the route and the map agree**: walk `zoomKeys` through the handler and require every
+  name to move the zoom and nothing else — a name the model acts on but the frame never asks for is a
+  dead shortcut;
+- **the modifiers are exactly right**: bare `=` must not zoom, `Ctrl+V`/`Ctrl+C` must not (paste is
+  not a zoom), `Ctrl+Alt+=` must not (the desktop owns it). Matching rejects unlisted modifiers, so
+  state the rule the same way in the filter and in the handler;
+- **ten steps land on the ceiling exactly**, and the refused eleventh calls neither the save nor the
+  announcer — assert with a `"marker": "keep me"` key in the fixture file that survives it;
+- **the config band is the step band**, and **`ZoomMax` fits the minimum window** (above);
+- **a zoom keypress leaves the rest of the file as the user typed it**: the patch rule, tested through
+  the zoom path, because the zoom is the writer most likely to expand a patch.
+
+### Anti-patterns
+
+- **Scaling `material.Theme.TextSize`**, or editing the palette to make text bigger: the theme is
+  colours, and the boxes stay behind.
+- **`NewTheme()` per frame** to apply a zoom — see the theme anti-patterns above.
+- **A `zoom` field in the widget structs**: the number lives in the config; the frame reads it once.
+- **Catching the chord at the widget** (`op.KeyInput` on a tag, handled inside one widget): the
+  zoom is a window-wide chord, so it belongs in one `gtx.Event` poll with a `Focus`-less filter.
+  A widget-level handler only works while that widget has focus, which is the opposite case.
+- **Saving the zoom only at window close** — see *Persist an accepted press at once*.
+- **Registering only `+` and `-`** and calling it done: on a US layout the shift produces `+` from the
+  `=` key, and `Ctrl+-` on the numpad arrives as `-`; the two-spelling list is what makes the chord
+  work on every keyboard.
+
 ## WHY GIO OVER FYNE ?
 This image showing absolute 0% CPU 
 
-[Image](data:image/png;base64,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)
+0% lower idle CPU Usage, Fyne will always use idle CPU Usage due to UI loop.
