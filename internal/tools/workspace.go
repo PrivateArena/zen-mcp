@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	mcp "github.com/mark3labs/mcp-go/mcp"
@@ -44,15 +45,24 @@ func HandleWorkspaceAction(ctx context.Context, path, workspace string, deps Dep
 		prevPath = v
 	}
 
+	if strings.TrimSpace(path) == "" {
+		return toolresponse.WrapErrorWithContext(ctx, "workspace", &workspaceErr{msg: "path is required"}, start)
+	}
+
 	resolver := wspkg.NewPathResolver(wspkg.LoadAliasMap(), "")
 	newRoot, ok := resolver.Resolve(path)
 	if !ok {
-		return toolresponse.WrapErrorWithContext(ctx, "workspace", &workspaceErr{msg: "path is required"}, start)
+		if !filepath.IsAbs(path) {
+			return toolresponse.WrapErrorWithContext(ctx, "workspace", &workspaceErr{msg: "path does not exist: " + path + " (use an absolute path to create a new workspace)"}, start)
+		}
+		// An explicit absolute path that does not exist yet is a new workspace:
+		// create and register it below instead of guessing a registered project
+		// whose name merely shares a token with it.
+		newRoot = filepath.Clean(path)
 	}
 
 	deps.Store.Set("workspace-root", newRoot)
 	actualNewRoot := newRoot
-	projectmemory.RegisterProjectInMap(actualNewRoot, nil)
 
 	// Write/update the project-root map.json and symlink .zenmcp/map.json to it.
 	mapFile := mcpcfg.MapFilePath()
@@ -70,6 +80,11 @@ func HandleWorkspaceAction(ctx context.Context, path, workspace string, deps Dep
 	if err := os.Symlink(mapFile, linkPath); err != nil {
 		logfilter.Info("[Workspace] Failed to create .zenmcp/map.json symlink: " + err.Error())
 	}
+
+	// Register only after the directory tree exists: RegisterProjectInMap skips
+	// projects without a .zenmcp dir, and this call is what creates it for a new
+	// workspace.
+	projectmemory.RegisterProjectInMap(actualNewRoot, nil)
 
 	toolsChanged := []string{}
 	resolvedNewRoot := actualNewRoot

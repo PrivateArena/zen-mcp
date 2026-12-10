@@ -154,3 +154,51 @@ func TestLoadAliasMapMissingFile(t *testing.T) {
 		t.Errorf("LoadAliasMap() with no map.json = %v, want empty non-nil map", got)
 	}
 }
+
+// TestPathResolverExplicitPathsAreNotGuessed pins the fix for the too-smart
+// redirect: an explicit path that does not exist on disk must never be
+// fuzzy-matched onto a registered project sharing a token or a base name with
+// it. A missing absolute path is a new workspace the caller creates, not a
+// guess at an existing one.
+func TestPathResolverExplicitPathsAreNotGuessed(t *testing.T) {
+	root := t.TempDir()
+	tts := filepath.Join(root, "Deve", "zen-tts")
+	mkdirs(t, tts)
+
+	alias := map[string]string{tts: tts, "zen-tts": tts}
+	p := NewPathResolver(alias, root)
+
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"missing-absolute-token-overlap", filepath.Join(root, "Deve3rd", "tts-stacks")},
+		{"missing-absolute-registered-base", filepath.Join(root, "Deve3rd", "zen-tts")},
+		{"missing-relative-path-like", filepath.Join("Deve3rd", "tts-stacks")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := p.Resolve(tc.input); ok {
+				t.Errorf("Resolve(%q) = %q,true; want no match instead of guessing a registered project", tc.input, got)
+			}
+		})
+	}
+}
+
+// TestPathResolverLiteralBeatsFuzzy pins that a directory existing on disk
+// wins over fuzzy matching against a registered basename: `cd web-reader`
+// with both ./web-reader and a registered web-reader-mcp-master must enter
+// the local directory.
+func TestPathResolverLiteralBeatsFuzzy(t *testing.T) {
+	root := t.TempDir()
+	registered := filepath.Join(root, "web-reader-mcp-master")
+	local := filepath.Join(root, "web-reader")
+	mkdirs(t, registered, local)
+
+	alias := map[string]string{registered: registered, "web-reader-mcp-master": registered}
+	p := NewPathResolver(alias, root)
+
+	if got, ok := p.Resolve("web-reader"); !ok || got != local {
+		t.Errorf("Resolve(%q) = %q,%v want %q,true (the existing local directory)", "web-reader", got, ok, local)
+	}
+}

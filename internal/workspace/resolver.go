@@ -75,22 +75,31 @@ func orderedMapKeys(data []byte) []string {
 	return keys
 }
 
-// Resolve mirrors the TS PathResolver heuristic: exact alias, absolute path,
-// base-name alias, then scored fuzzy matching against registered basenames.
+// Resolve resolves a workspace input to an existing root directory:
+//  1. exact alias hit (registered full path or base name) when the target exists;
+//  2. the literal path — the absolute input itself, or the cwd-joined relative
+//     input — when it exists on disk;
+//  3. path-like inputs (absolute, or containing a path separator) stop here:
+//     an explicit path only ever resolves to what it literally names;
+//  4. name-like inputs get base-name alias and scored fuzzy matching against
+//     registered basenames.
+//
 // Equal-scoring candidates are broken deterministically by path order.
 func (p *PathResolver) Resolve(input string) (string, bool) {
 	if exact, ok := p.aliasMap[input]; ok && exists(exact) {
 		return exact, true
 	}
 
-	isAbs := filepath.IsAbs(input)
 	resolvedFromCwd := input
-	if !isAbs {
+	if !filepath.IsAbs(input) {
 		resolvedFromCwd = filepath.Join(p.cwd, input)
 	}
-
-	if isAbs && exists(resolvedFromCwd) {
+	if exists(resolvedFromCwd) {
 		return resolvedFromCwd, true
+	}
+
+	if isPathLike(input) {
+		return "", false
 	}
 
 	base := filepath.Base(input)
@@ -139,10 +148,18 @@ func (p *PathResolver) Resolve(input string) (string, bool) {
 		}
 	}
 
-	if exists(resolvedFromCwd) {
-		return resolvedFromCwd, true
-	}
 	return "", false
+}
+
+// isPathLike reports whether the input reads as a filesystem path rather than
+// a project name. Absolute inputs and inputs carrying a path separator are
+// explicit requests: they must resolve to what they literally name, never to
+// a fuzzy guess — a token overlap with a registered basename (the `tts` in
+// `/x/tts-stacks` matching `zen-tts`) must not redirect to another directory.
+// Spaces and dashes stay name characters, so multi-word queries like
+// `server mcp` remain a feature.
+func isPathLike(input string) bool {
+	return filepath.IsAbs(input) || strings.ContainsRune(input, '/') || strings.ContainsRune(input, '\\')
 }
 
 // tokenize splits a query into lowercase word tokens. Spaces are separators so
