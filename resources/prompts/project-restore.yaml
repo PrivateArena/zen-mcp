@@ -1,0 +1,16 @@
+- name: project-restore
+  description: Restore full working state from a pi session .jsonl transcript — a subagent mines the file and returns a continuation report, ready to resume from.
+  arguments:
+    - name: i
+      description: Absolute path to the session .jsonl file (e.g. /home/jang/.pi/agent/sessions/<workspace-slug>/<timestamp>_<uuid>.jsonl)
+      required: true
+  template: |-
+    Restore the previous session state from `{{i}}`.
+
+    Do NOT mine the session file yourself — it is large and noisy. Delegate in ONE call:
+
+    `subagent({ role: 'explore', task: 'Run `zskill -a get -i project-restore` and follow the skill exactly. Session file to mine: `{{i}}`. Your final message must be the full report the skill defines.' })`
+
+    Check the returned report against the skill's quality bar: all sections present in order, concrete commands/paths/state, read-files and modified-files blocks, interruption flagged if the session ended mid-turn. If it is incomplete or cut off, re-delegate the same brief as a follow-up call — never fill gaps from the transcript yourself.
+
+    Then present the report, `workspace({ path: <project root named in the report> })`, state the first Next Step, and ask whether to proceed.

@@ -88,3 +88,5 @@ On any tool failure: retry once with correction applied. If retry fails — **HA
 2. No fluff, jargon, pleasantries, or task restatements. Concise, simplified technical English style with no extra commentary.
 3. Efficent in tool calling: build, lint, test in one shell call. Avoid timeout/sleep more than 30s.
 4. **No hard-wrapping:** In prose files, comments, and docstrings, write one sentence per line and never wrap at a fixed column. Wrap only where a formatter or linter requires it.
+5. **Simple thinking** Thinking in plain text is recommended, avoid markdown.
+6. Save long prompt to file and send the path to subagent, avoid sending long prompt.
