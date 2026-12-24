@@ -258,6 +258,7 @@ type ZenConfig struct {
 	CodegraphWatcher             bool                       `json:"codegraph_watcher,omitempty"`
 	CodegraphWatcherDebounceMs   int                        `json:"codegraph_watcher_debounce_ms,omitempty"`
 	CodegraphWatcherAutoLint     bool                       `json:"codegraph_watcher_auto_lint,omitempty"`
+	WorkspaceAutoIndex           bool                       `json:"workspace_auto_index"`
 	ToolSuggestionsEnabled       bool                       `json:"tool_suggestions_enabled"`
 	ToolSuggestionStyle          string                     `json:"tool_suggestion_style"`
 	LogLevel                     string                     `json:"log_level"`
@@ -376,6 +377,7 @@ func defaultConfig() ZenConfig {
 		CodegraphMermaidAlpha:        false,
 		CodegraphMarkdownFiles:       true,
 		CodegraphMarkdownFulldump:    false,
+		WorkspaceAutoIndex:           true,
 		ToolSuggestionsEnabled:       true,
 		ToolSuggestionStyle:          "full",
 		LogLevel:                     "debug",

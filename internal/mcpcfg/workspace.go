@@ -96,6 +96,12 @@ func LoadFor(workspaceRoot string) (*ZenConfig, error) {
 // ResetWorkspaceTiers, so a cached overlay cannot outlive the value it merged onto.
 func For(workspaceRoot string) *ZenConfig {
 	base := Get()
+	if base == nil {
+		// Nothing has called Load yet (a fresh process, or a test binary): merge
+		// onto the defaults instead of dereferencing a nil tier.
+		def := defaultConfig()
+		base = &def
+	}
 	path := ProjectConfigFilePath(workspaceRoot)
 	if path == "" {
 		return base

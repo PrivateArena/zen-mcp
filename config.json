@@ -19,6 +19,7 @@
   "log_level": "info",
   "codegraph_watcher": false,
   "codegraph_watcher_auto_lint": false,
+  "workspace_auto_index": true,
   "codegraph_mermaid_alpha": true,
   "telemetry_enabled": true,
   "chat_file_threshold_kb": 5,
